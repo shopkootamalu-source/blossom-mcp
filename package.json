@@ -1,0 +1,44 @@
+{
+  "name": "blossom-mcp",
+  "version": "0.1.0",
+  "description": "Read-only MCP connector for Blossom (blossomtrade.dev): sealed feed, recaps, on-chain seal verification, reclaim preview",
+  "main": "dist/stdio.js",
+  "scripts": {
+    "build": "tsc -p . && npm run bundle",
+    "start": "node dist/stdio.js",
+    "start:http": "node dist/http-node.js",
+    "test": "node --test test/*.test.mjs",
+    "prove": "node scripts/prove.mjs",
+    "bundle": "esbuild src/stdio.ts --bundle --platform=node --format=esm --target=node18 --outfile=bin/blossom-mcp.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  },
+  "bin": {
+    "blossom-mcp": "dist/stdio.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "skills",
+    ".cursor-plugin",
+    "mcp.json",
+    "assets",
+    "README.md",
+    "LICENSE"
+  ]
+}

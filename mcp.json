@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "blossom": {
+      "command": "node",
+      "args": ["${CURSOR_PLUGIN_ROOT}/bin/blossom-mcp.mjs"],
+      "env": { "BLOSSOM_API_KEY": "${BLOSSOM_API_KEY}", "SOLANA_RPC_URL": "${SOLANA_RPC_URL}" }
+    }
+  }
+}

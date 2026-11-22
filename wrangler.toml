@@ -1,0 +1,6 @@
+name = "blossom-mcp"
+main = "src/worker.ts"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+# No secrets: every user sends their own key in the Authorization header.
+# Optional: [vars] SOLANA_RPC_URL = "https://your-rpc"  (comma-separated fallbacks)
