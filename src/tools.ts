@@ -233,7 +233,11 @@ export function createServer(cfg: Config): McpServer {
     if (a.signature) {
       if (!isSignature(a.signature)) throw new Error("signature is not base58");
       const v = await verifySealTx(cfg, a.signature, a.mint && isPubkey(a.mint) ? a.mint : undefined);
-      return { verdict: v.valid ? "VERIFIED" : "NOT_VERIFIED", ...v };
+      return {
+        verdict: v.valid ? "VERIFIED" : "NOT_VERIFIED",
+        verdictReason: v.checks.found_finalized === false ? "RECEIPT_UNAVAILABLE" : undefined,
+        ...v,
+      };
     }
     if (a.mint) { if (!isPubkey(a.mint)) throw new Error("mint is not a base58 address"); return verifySealByMint(cfg, a.mint, a.scan_pages); }
     throw new Error("Pass signature or mint.");

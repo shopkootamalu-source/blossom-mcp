@@ -4,15 +4,25 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export let lastRpcHost: string | null = null;
 
+interface RpcOptions {
+  retryOnNull?: boolean;
+  /** One hostname per attempt, in request order. */
+  hostsTried?: string[];
+  backoffMs?: number;
+}
+
 /**
  * JSON-RPC against Solana mainnet. Tries each configured endpoint in order (403/429/5xx/"blocked" -> next),
  * then backs off and retries. Only the hostname is ever reported (a URL may carry a key).
  */
-export async function rpc<T = unknown>(cfg: Config, method: string, params: unknown[]): Promise<T> {
+export async function rpc<T = unknown>(cfg: Config, method: string, params: unknown[], options: RpcOptions = {}): Promise<T> {
   let last: unknown = null;
   for (let round = 0; round < 3; round++) {
+    let missing = 0;
     for (const url of cfg.rpcUrls) {
       try {
+        const host = new URL(url).hostname;
+        options.hostsTried?.push(host);
         const res = await fetch(url, {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -24,19 +34,25 @@ export async function rpc<T = unknown>(cfg: Config, method: string, params: unkn
         try { body = JSON.parse(text); } catch { /* non-JSON */ }
         if (!res.ok || body.error) {
           const msg = body.error ? `${body.error.code}: ${body.error.message}` : `HTTP ${res.status}`;
-          // A deterministic request error (bad params) is final; capacity/policy errors move on.
-          if (body.error && res.ok && !/429|rate|blocked|not available|paid|limit|version/i.test(msg)) throw Object.assign(new Error(`RPC error ${msg}`), { final: true });
-          last = new Error(`RPC ${new URL(url).hostname} ${msg}`);
+          // For receipt lookups even a JSON-RPC error can be specific to one node's history.
+          if (!options.retryOnNull && body.error && res.ok && !/429|rate|blocked|not available|paid|limit|version/i.test(msg)) throw Object.assign(new Error(`RPC error ${msg}`), { final: true });
+          last = new Error(`RPC ${host} ${msg}`);
           continue;
         }
-        lastRpcHost = new URL(url).hostname;
+        // A node may have pruned a transaction that another node still serves.
+        if (options.retryOnNull && body.result == null) {
+          missing++;
+          continue;
+        }
+        lastRpcHost = host;
         return body.result as T;
       } catch (e: any) {
         if (e?.final) throw e;
         last = e;
       }
     }
-    await sleep(800 * (round + 1));
+    if (missing > 0 && missing === cfg.rpcUrls.length) return null as T;
+    await sleep((options.backoffMs ?? 800) * (round + 1));
   }
   throw last instanceof Error ? last : new Error("RPC failed");
 }

@@ -31,9 +31,9 @@ The transaction is finalized and succeeded; the attestation wallet
 **blockTime** (the memo's own timestamp is self-reported). For a mint, every candidate is checked and the
 earliest valid seal by blockTime is canonical.
 
-Public RPCs keep limited history: an older seal can come back NOT_VERIFIED with the problem
-"Transaction not found at finalized commitment on this RPC". That means the RPC no longer has it, not that
-the seal is forged. Point `SOLANA_RPC_URL` at an archival RPC to check older seals.
+Public RPCs keep limited history. If a node has no receipt, `verify_seal` tries the next configured RPC.
+If none returns a finalized receipt, the verdict is `NOT_VERIFIED` with `verdictReason` set to
+`RECEIPT_UNAVAILABLE`. The seal remains unverified. To check older seals, point `SOLANA_RPC_URL` at an archival RPC.
 
 ## Keys (optional)
 

@@ -7,7 +7,7 @@
     "build": "tsc -p . && npm run bundle",
     "start": "node dist/stdio.js",
     "start:http": "node dist/http-node.js",
-    "test": "node --test test/*.test.mjs",
+    "test": "tsc -p . && node --test test/*.test.mjs",
     "prove": "node scripts/prove.mjs",
     "bundle": "esbuild src/stdio.ts --bundle --platform=node --format=esm --target=node18 --outfile=bin/blossom-mcp.mjs"
   },

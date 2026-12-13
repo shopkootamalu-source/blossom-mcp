@@ -1,5 +1,5 @@
 import { ATTESTATION_WALLET, BLOSSOM_ORIGIN, MEMO_PROGRAMS, type Config } from "./config.js";
-import { rpc, solscanTx, isSignature, lastRpcHost } from "./rpc.js";
+import { rpc, solscanTx, isSignature } from "./rpc.js";
 
 export interface ParsedMemo {
   mint: string; symbol: string | null; mcapCallUsd: number; tsCallMs: number;
@@ -32,7 +32,7 @@ export interface SealCheck {
   sealedAtIso: string | null;
   memoClaimedCallIso: string | null;
   sealLatencySeconds: number | null;
-  sources: { explorer: string; rpcMethod: string; proofPage?: string };
+  sources: { explorer: string; rpcMethod: string; rpcHost?: string | null; rpcHostsTried?: string[]; proofPage?: string };
 }
 
 /**
@@ -42,17 +42,24 @@ export interface SealCheck {
  *  - a BLSM1 memo must come from the SPL Memo program,
  *  - the authoritative time is the validator blockTime, never the memo's own tsCallMs.
  */
-export async function verifySealTx(cfg: Config, signature: string, expectedMint?: string): Promise<SealCheck> {
+export async function verifySealTx(cfg: Config, signature: string, expectedMint?: string, options: { backoffMs?: number } = {}): Promise<SealCheck> {
   const out: SealCheck = {
     signature, valid: false, checks: {}, problems: [], memo: null, slot: null, blockTime: null,
     sealedAtIso: null, memoClaimedCallIso: null, sealLatencySeconds: null,
     sources: { explorer: solscanTx(signature), rpcMethod: `getTransaction("${signature}", {encoding:"jsonParsed", commitment:"finalized"})` },
   };
   if (!isSignature(signature)) { out.problems.push("Not a base58 transaction signature."); return out; }
-  const tx: any = await rpc(cfg, "getTransaction", [signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: "finalized" }]);
+  const hostsTried: string[] = [];
+  const tx: any = await rpc(cfg, "getTransaction", [
+    signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: "finalized" },
+  ], { retryOnNull: true, hostsTried, backoffMs: options.backoffMs }).catch(() => null);
   out.checks.found_finalized = !!tx;
-  (out.sources as any).rpcHost = lastRpcHost;
-  if (!tx) { out.problems.push("Transaction not found at finalized commitment on this RPC (pruned or not a real tx)."); return out; }
+  out.sources.rpcHost = tx ? hostsTried.at(-1) : null;
+  out.sources.rpcHostsTried = [...new Set(hostsTried)];
+  if (!tx) {
+    out.problems.push(`Receipt unavailable: no configured RPC returned a finalized receipt for this signature (tried: ${out.sources.rpcHostsTried.join(", ") || "none"}). This does not mean the seal is invalid.`);
+    return out;
+  }
   out.slot = tx.slot ?? null;
   out.blockTime = tx.blockTime ?? null;
   out.checks.succeeded = tx.meta?.err == null;
@@ -104,8 +111,16 @@ export async function verifySealByMint(cfg: Config, mint: string, scanPages = 2)
   } catch { notes.push("proof page unreachable; relying on chain scan only"); }
   let before: string | undefined;
   let scanned = 0;
+  let scanFailed = false;
   for (let p = 0; p < scanPages; p++) {
-    const rows: any[] = await rpc(cfg, "getSignaturesForAddress", [ATTESTATION_WALLET, { limit: 1000, ...(before ? { before } : {}) }]);
+    let rows: any[];
+    try {
+      rows = await rpc(cfg, "getSignaturesForAddress", [ATTESTATION_WALLET, { limit: 1000, ...(before ? { before } : {}) }]);
+    } catch {
+      scanFailed = true;
+      notes.push("RPC wallet history unavailable. Only the candidates found so far could be checked.");
+      break;
+    }
     if (!rows?.length) break;
     scanned += rows.length;
     for (const r of rows) { if (!r.err && typeof r.memo === "string" && r.memo.includes(`|${mint}|`)) candidates.add(r.signature); }
@@ -117,9 +132,11 @@ export async function verifySealByMint(cfg: Config, mint: string, scanPages = 2)
   const results: SealCheck[] = [];
   for (const sig of list) results.push(await verifySealTx(cfg, sig, mint));
   const valid = results.filter((r) => r.valid).sort((a, b) => (a.blockTime ?? 0) - (b.blockTime ?? 0));
+  const unavailable = results.length ? results.some((r) => r.checks.found_finalized === false) : scanFailed;
   return {
     mint,
     verdict: valid.length ? "VERIFIED" : "NOT_VERIFIED",
+    verdictReason: !valid.length && unavailable ? "RECEIPT_UNAVAILABLE" : undefined,
     canonicalSeal: valid[0] ?? null,
     note: valid.length > 1 ? "Several valid seals exist for this mint; the canonical one is the EARLIEST by validator blockTime." : undefined,
     rejectedCandidates: results.filter((r) => !r.valid).map((r) => ({ signature: r.signature, problems: r.problems, explorer: r.sources.explorer })),

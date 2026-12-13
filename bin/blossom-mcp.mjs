@@ -36756,11 +36756,14 @@ async function keyedGet(cfg, path, needScope) {
 // src/rpc.ts
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 var lastRpcHost = null;
-async function rpc(cfg, method, params) {
+async function rpc(cfg, method, params, options = {}) {
   let last = null;
   for (let round = 0; round < 3; round++) {
+    let missing = 0;
     for (const url2 of cfg.rpcUrls) {
       try {
+        const host = new URL(url2).hostname;
+        options.hostsTried?.push(host);
         const res = await fetch(url2, {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -36775,18 +36778,23 @@ async function rpc(cfg, method, params) {
         }
         if (!res.ok || body.error) {
           const msg = body.error ? `${body.error.code}: ${body.error.message}` : `HTTP ${res.status}`;
-          if (body.error && res.ok && !/429|rate|blocked|not available|paid|limit|version/i.test(msg)) throw Object.assign(new Error(`RPC error ${msg}`), { final: true });
-          last = new Error(`RPC ${new URL(url2).hostname} ${msg}`);
+          if (!options.retryOnNull && body.error && res.ok && !/429|rate|blocked|not available|paid|limit|version/i.test(msg)) throw Object.assign(new Error(`RPC error ${msg}`), { final: true });
+          last = new Error(`RPC ${host} ${msg}`);
           continue;
         }
-        lastRpcHost = new URL(url2).hostname;
+        if (options.retryOnNull && body.result == null) {
+          missing++;
+          continue;
+        }
+        lastRpcHost = host;
         return body.result;
       } catch (e) {
         if (e?.final) throw e;
         last = e;
       }
     }
-    await sleep(800 * (round + 1));
+    if (missing > 0 && missing === cfg.rpcUrls.length) return null;
+    await sleep((options.backoffMs ?? 800) * (round + 1));
   }
   throw last instanceof Error ? last : new Error("RPC failed");
 }
@@ -36810,7 +36818,7 @@ function parseMemo(raw) {
   if (!Number.isFinite(mcapCallUsd) || !Number.isFinite(tsCallMs)) return null;
   return { mint: parts[1], symbol: symbol2 || null, mcapCallUsd, tsCallMs, feed: tail[2] || null, smartCount: Number(tail[3]) || 0, conviction: tail[4] === "1" };
 }
-async function verifySealTx(cfg, signature, expectedMint) {
+async function verifySealTx(cfg, signature, expectedMint, options = {}) {
   const out = {
     signature,
     valid: false,
@@ -36828,11 +36836,16 @@ async function verifySealTx(cfg, signature, expectedMint) {
     out.problems.push("Not a base58 transaction signature.");
     return out;
   }
-  const tx = await rpc(cfg, "getTransaction", [signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: "finalized" }]);
+  const hostsTried = [];
+  const tx = await rpc(cfg, "getTransaction", [
+    signature,
+    { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: "finalized" }
+  ], { retryOnNull: true, hostsTried, backoffMs: options.backoffMs }).catch(() => null);
   out.checks.found_finalized = !!tx;
-  out.sources.rpcHost = lastRpcHost;
+  out.sources.rpcHost = tx ? hostsTried.at(-1) : null;
+  out.sources.rpcHostsTried = [...new Set(hostsTried)];
   if (!tx) {
-    out.problems.push("Transaction not found at finalized commitment on this RPC (pruned or not a real tx).");
+    out.problems.push(`Receipt unavailable: no configured RPC returned a finalized receipt for this signature (tried: ${out.sources.rpcHostsTried.join(", ") || "none"}). This does not mean the seal is invalid.`);
     return out;
   }
   out.slot = tx.slot ?? null;
@@ -36883,8 +36896,16 @@ async function verifySealByMint(cfg, mint, scanPages = 2) {
   }
   let before;
   let scanned = 0;
+  let scanFailed = false;
   for (let p = 0; p < scanPages; p++) {
-    const rows = await rpc(cfg, "getSignaturesForAddress", [ATTESTATION_WALLET, { limit: 1e3, ...before ? { before } : {} }]);
+    let rows;
+    try {
+      rows = await rpc(cfg, "getSignaturesForAddress", [ATTESTATION_WALLET, { limit: 1e3, ...before ? { before } : {} }]);
+    } catch {
+      scanFailed = true;
+      notes.push("RPC wallet history unavailable. Only the candidates found so far could be checked.");
+      break;
+    }
     if (!rows?.length) break;
     scanned += rows.length;
     for (const r of rows) {
@@ -36898,9 +36919,11 @@ async function verifySealByMint(cfg, mint, scanPages = 2) {
   const results = [];
   for (const sig of list) results.push(await verifySealTx(cfg, sig, mint));
   const valid = results.filter((r) => r.valid).sort((a, b) => (a.blockTime ?? 0) - (b.blockTime ?? 0));
+  const unavailable = results.length ? results.some((r) => r.checks.found_finalized === false) : scanFailed;
   return {
     mint,
     verdict: valid.length ? "VERIFIED" : "NOT_VERIFIED",
+    verdictReason: !valid.length && unavailable ? "RECEIPT_UNAVAILABLE" : void 0,
     canonicalSeal: valid[0] ?? null,
     note: valid.length > 1 ? "Several valid seals exist for this mint; the canonical one is the EARLIEST by validator blockTime." : void 0,
     rejectedCandidates: results.filter((r) => !r.valid).map((r) => ({ signature: r.signature, problems: r.problems, explorer: r.sources.explorer })),
@@ -37285,7 +37308,11 @@ function createServer(cfg) {
     if (a.signature) {
       if (!isSignature(a.signature)) throw new Error("signature is not base58");
       const v = await verifySealTx(cfg, a.signature, a.mint && isPubkey(a.mint) ? a.mint : void 0);
-      return { verdict: v.valid ? "VERIFIED" : "NOT_VERIFIED", ...v };
+      return {
+        verdict: v.valid ? "VERIFIED" : "NOT_VERIFIED",
+        verdictReason: v.checks.found_finalized === false ? "RECEIPT_UNAVAILABLE" : void 0,
+        ...v
+      };
     }
     if (a.mint) {
       if (!isPubkey(a.mint)) throw new Error("mint is not a base58 address");
